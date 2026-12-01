@@ -41,7 +41,10 @@ export default function GuestHomeHeader() {
           <Link href="/feed" className={buttonVariants({ variant: "ghost", size: "sm" })}>
             Browse
           </Link>
-          <a href="#how" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "hidden sm:inline-flex")}>
+          <Link href="/prompts" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "hidden sm:inline-flex")}>
+            Prompts
+          </Link>
+          <a href="#how" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "hidden md:inline-flex")}>
             How it works
           </a>
           {user ? (

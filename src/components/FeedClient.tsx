@@ -7,6 +7,7 @@ import DailyReflectionPrompt from "@/components/DailyReflectionPrompt";
 import TodayCard from "@/components/reflect/TodayCard";
 import type { DailyPrompt } from "@/lib/dailyPrompts";
 import MindfulTip from "@/components/MindfulTip";
+import RecapBanner from "@/components/recap/RecapBanner";
 import { m, AnimatePresence } from "framer-motion";
 import { ArrowUp, Loader2, RefreshCw } from "lucide-react";
 import IconButton from "@/components/ui/IconButton";
@@ -489,6 +490,9 @@ export default function FeedClient({
                 {user ? <TodayCard initialPrompt={todayPrompt} /> : <DailyReflectionPrompt reflectors={activeReflectors} initialPrompt={todayPrompt} />}
                 {/* The tip lives in the right rail from xl; below that it follows
                     today's prompt so the prompt stays the first thing people see. */}
+                <div className="px-4 pt-4 empty:hidden">
+                  <RecapBanner />
+                </div>
                 <div className="px-4 pt-4 xl:hidden">
                   <MindfulTip />
                 </div>

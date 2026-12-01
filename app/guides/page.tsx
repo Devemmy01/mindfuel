@@ -69,7 +69,10 @@ export default function GuidesPage() {
           <Link href="/" aria-label="MindFuel home">
             <BrandLogo className="h-9" />
           </Link>
-          <Link href="/" className="text-sm font-bold text-foreground/60 transition hover:text-foreground">Explore MindFuel</Link>
+          <nav aria-label="Site" className="flex items-center gap-5">
+            <Link href="/prompts" className="text-sm font-bold text-foreground/60 transition hover:text-foreground">Prompts</Link>
+            <Link href="/" className="text-sm font-bold text-foreground/60 transition hover:text-foreground">Explore MindFuel</Link>
+          </nav>
         </div>
       </header>
       <main>

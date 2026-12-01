@@ -40,7 +40,13 @@ export default function LayoutContent({ children }: { children: React.ReactNode 
 
   // Public pages with their own header and footer render without the app shell.
   const isStandalonePage =
-    pathname === "/" || pathname === "/about" || pathname === "/unsubscribe" || pathname === "/tip/download" || pathname.startsWith("/guides");
+    pathname === "/" ||
+    pathname === "/about" ||
+    pathname === "/unsubscribe" ||
+    pathname === "/tip/download" ||
+    pathname === "/recap" ||
+    pathname.startsWith("/guides") ||
+    pathname.startsWith("/prompts");
   if (isStandalonePage) return <>{children}</>;
 
   const hideTabBar = pathname === "/create" || pathname.startsWith("/chat") || (isMessages && isConversationOpen);

@@ -6,6 +6,8 @@ import Hashtag from "@/models/hashtag";
 import User from "@/models/user";
 import { siteUrl } from "@/lib/seo";
 import { guides } from "@/lib/guides";
+import { PROMPT_CATEGORIES, categoryPath, promptById, promptPath } from "@/lib/prompt-library";
+import { getPromptAnswerCounts } from "@/lib/prompt-answers";
 
 // The sitemap includes live community content. Generate it at request time so a
 // temporary database outage during deployment cannot bake an incomplete file.
@@ -67,6 +69,33 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       images: [`${siteUrl}/og-image-v2.png`],
     })),
   );
+
+  staticPages.push(
+    {
+      url: `${siteUrl}/prompts`,
+      lastModified: now,
+      changeFrequency: "daily",
+      priority: 0.9,
+    },
+    ...PROMPT_CATEGORIES.map((category) => ({
+      url: `${siteUrl}${categoryPath(category)}`,
+      lastModified: now,
+      changeFrequency: "weekly" as const,
+      priority: 0.85,
+    })),
+  );
+
+  // Only questions with a public answer are worth indexing on their own.
+  const promptPages: MetadataRoute.Sitemap = Object.keys(await getPromptAnswerCounts())
+    .map((id) => promptById(id))
+    .filter((prompt) => prompt !== undefined)
+    .map((prompt) => ({
+      url: `${siteUrl}${promptPath(prompt)}`,
+      lastModified: now,
+      changeFrequency: "weekly" as const,
+      priority: 0.6,
+    }));
+  staticPages.push(...promptPages);
 
   try {
     await connectToDB();
