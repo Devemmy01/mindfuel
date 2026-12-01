@@ -24,13 +24,18 @@ export default function TodayPromptCard() {
         {prompt ? prompt.question : <span className="skeleton inline-block h-5 w-4/5" aria-hidden />}
       </p>
       {prompt ? (
+        <div className="mt-3 flex items-center justify-between gap-2">
         <Link
           href={composeHref(prompt)}
-          className="mt-3 inline-flex h-9 items-center gap-2 rounded-control border border-line bg-surface-elevated px-3 text-caption font-semibold text-foreground transition-colors hover:border-line-strong"
+          className="inline-flex h-9 items-center gap-2 rounded-control border border-line bg-surface-elevated px-3 text-caption font-semibold text-foreground transition-colors hover:border-line-strong"
         >
           <PenLine className="size-4" aria-hidden />
           {copy.prompt.cta}
         </Link>
+        <Link href="/prompts" className="text-caption font-semibold text-primary-text hover:underline">
+          More prompts
+        </Link>
+        </div>
       ) : null}
     </section>
   );

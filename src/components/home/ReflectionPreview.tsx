@@ -2,21 +2,18 @@ import Link from "next/link";
 import { formatDistanceToNowStrict } from "date-fns";
 import Avatar from "@/components/ui/Avatar";
 import type { PostType } from "@/types";
+import { splitPrompt } from "@/lib/prompt-text";
 
-const PROMPT_PREFIX = /^Reflecting on: "([\s\S]*?)"\n\n/;
-
-/** Split the stored "Reflecting on" prefix from the body for display. */
-export function splitPrompt(text: string) {
-  const match = text.match(PROMPT_PREFIX);
-  return match ? { prompt: match[1], body: text.slice(match[0].length) } : { prompt: null, body: text };
-}
+export { splitPrompt };
 
 type Author = { name?: string; username?: string; image?: string; firebaseId?: string };
 
 /** Read-only, server-rendered reflection card for the guest home preview. */
-export default function ReflectionPreview({ post }: { post: PostType }) {
+export default function ReflectionPreview({ post, hidePrompt = false }: { post: PostType; hidePrompt?: boolean }) {
   const author = (post.userId || {}) as Author;
-  const { prompt, body } = splitPrompt(post.text || "");
+  const { prompt: storedPrompt, body } = splitPrompt(post.text || "");
+  // On a prompt's own page the question is already the heading.
+  const prompt = hidePrompt ? null : storedPrompt;
   const createdAt = post.createdAt ? new Date(post.createdAt) : null;
   return (
     <article className="relative rounded-card border border-line bg-surface p-4 transition-colors hover:border-line-strong">
@@ -36,7 +33,7 @@ export default function ReflectionPreview({ post }: { post: PostType }) {
         </div>
       </header>
       {prompt ? <p className="mt-3 text-caption text-muted-foreground">On “{prompt}”</p> : null}
-      <p className="mt-1.5 line-clamp-4 whitespace-pre-line text-body-sm text-foreground">{body}</p>
+      <p className={`${prompt ? "mt-1.5" : "mt-3"} line-clamp-4 whitespace-pre-line text-body-sm text-foreground`}>{body}</p>
       <Link href={`/post/${post._id}`} className="mt-3 inline-block text-caption font-semibold text-primary-text after:absolute after:inset-0 after:content-['']">
         Read reflection<span className="sr-only"> by {author.name || "a member"}</span>
       </Link>

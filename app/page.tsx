@@ -132,6 +132,10 @@ export default async function Home() {
               <a href="#how" className="font-semibold text-foreground underline-offset-4 hover:underline">
                 How it works
               </a>
+              {" · "}
+              <Link href="/prompts" className="font-semibold text-foreground underline-offset-4 hover:underline">
+                Browse 1,400+ prompts
+              </Link>
             </p>
           </section>
 
@@ -175,6 +179,7 @@ export default async function Home() {
         <footer className="border-t border-line">
           <nav aria-label="About MindFuel" className="mx-auto flex max-w-2xl flex-wrap gap-x-5 gap-y-2 px-4 py-6 text-caption text-muted-foreground">
             <Link href="/about" className="hover:text-foreground">About</Link>
+            <Link href="/prompts" className="hover:text-foreground">Prompts</Link>
             <Link href="/guides" className="hover:text-foreground">Guides</Link>
             <Link href="/terms#community-guidelines" className="hover:text-foreground">Community guidelines</Link>
             <Link href="/privacy" className="hover:text-foreground">Privacy</Link>

@@ -13,6 +13,7 @@ Disallow: /tip/download
 Disallow: /dev/
 Disallow: /profile$
 Disallow: /search?
+Disallow: /prompts/random
 
 Sitemap: https://www.mind-fuel.app/sitemap.xml
 Host: https://www.mind-fuel.app
