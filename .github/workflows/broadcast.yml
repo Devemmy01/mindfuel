@@ -1,53 +1,101 @@
 name: Broadcast Product Update
 
+# Emails the newest entry in src/config/updates.json to everyone who allows
+# product-update emails.
+#
+# Send it by hand: Actions → Broadcast Product Update → Run workflow. Only
+# people with write access to this repository see that button. Send a test to
+# yourself first, then run it again with "everyone".
+#
+# It also runs on its own when a production deployment succeeds and that
+# commit changed updates.json, but only if the Vercel project creates GitHub
+# Deployments (the current one does not).
+#
+# Re-running for the same version within 24 hours is safe: the broadcast API
+# sends each batch with an idempotency key, so nobody gets it twice.
+
 on:
-  # Fires when Vercel reports a deployment status change
   deployment_status:
+  workflow_dispatch:
+    inputs:
+      audience:
+        description: "Who gets the email"
+        type: choice
+        options:
+          - test
+          - everyone
+        default: test
+      test_email:
+        description: "Test address, used only when sending a test (kept out of the logs)"
+        type: string
+        required: false
+
+concurrency:
+  group: broadcast
+  cancel-in-progress: false
 
 jobs:
   broadcast:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
-    # Only run when:
-    # 1. The deployment succeeded
-    # 2. It's the production environment (not preview/dev)
-    # 3. The updates.json file was changed in this commit
     if: >
-      github.event.deployment_status.state == 'success' &&
-      github.event.deployment.environment == 'Production'
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' &&
+       github.event.deployment.environment == 'Production')
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: Check if updates.json was modified
-        id: check_updates
-        run: |
-          git fetch --depth=2
-          if git diff HEAD~1 HEAD --name-only | grep -q 'src/config/updates.json'; then
-            echo "changed=true" >> $GITHUB_OUTPUT
-          else
-            echo "changed=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Wait for deployment to stabilize
-        if: steps.check_updates.outputs.changed == 'true'
-        run: sleep 30
-
-      - name: Trigger Broadcast API
-        if: steps.check_updates.outputs.changed == 'true'
+      - name: Send
         env:
           ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
-          BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
+          BASE_URL: ${{ vars.APP_URL || secrets.NEXT_PUBLIC_BASE_URL }}
         run: |
-          # Strip accidental newlines/spaces from secrets copied into GitHub
-          CLEAN_SECRET=$(echo -n "$ADMIN_SECRET" | tr -d '\n\r ')
-          CLEAN_URL=$(echo -n "$BASE_URL" | tr -d '\n\r ')
-          
-          # Safely construct JSON using jq so it's always valid
-          PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" '{adminSecret: $secret}')
+          set -euo pipefail
+          TEST_EMAIL=""
 
-          RESPONSE=$(curl -s -o /tmp/response.json -w "%{http_code}" \
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            # Inputs are read from the event file, not ${{ }} expressions, so
+            # the test address never appears in this public repository's logs.
+            AUDIENCE=$(jq -r '.inputs.audience // "test"' "$GITHUB_EVENT_PATH")
+            if [ "$AUDIENCE" = "test" ]; then
+              TEST_EMAIL=$(jq -r '.inputs.test_email // ""' "$GITHUB_EVENT_PATH" | tr -d '\n\r ')
+              if [ -n "$TEST_EMAIL" ]; then echo "::add-mask::$TEST_EMAIL"; fi
+              if [ -z "$TEST_EMAIL" ]; then
+                echo "::error::Enter a test address, or choose 'everyone' to send the real thing."
+                exit 1
+              fi
+            fi
+          else
+            if ! git diff HEAD~1 HEAD --name-only | grep -q 'src/config/updates.json'; then
+              echo "updates.json was not modified in this deploy, so nothing to send."
+              exit 0
+            fi
+            AUDIENCE=everyone
+            # Give the new deployment a moment to take traffic.
+            sleep 30
+          fi
+
+          RELEASE=$(jq -r '.[0] | "v\(.version): \(.title)"' src/config/updates.json)
+          echo "Release: $RELEASE"
+          echo "Audience: $AUDIENCE"
+
+          # Strip accidental newlines/spaces from values copied into GitHub
+          CLEAN_SECRET=$(printf '%s' "$ADMIN_SECRET" | tr -d '\n\r ')
+          CLEAN_URL=$(printf '%s' "$BASE_URL" | tr -d '\n\r ' | sed 's:/*$::')
+
+          # Built with jq so the JSON is always valid
+          if [ -n "$TEST_EMAIL" ]; then
+            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" --arg email "$TEST_EMAIL" '{adminSecret: $secret, testEmail: $email}')
+          else
+            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" '{adminSecret: $secret}')
+          fi
+
+          STATUS=$(curl -s -o response.json -w "%{http_code}" \
             --connect-timeout 15 \
             --max-time 90 \
             --retry 2 \
@@ -57,15 +105,15 @@ jobs:
             -H "Content-Type: application/json" \
             -d "$PAYLOAD")
 
-          echo "HTTP Status: $RESPONSE"
-          echo "Response body:"
-          cat /tmp/response.json
+          echo "HTTP status: $STATUS"
+          MESSAGE=$(jq -r '.message // .error // "No message"' response.json 2>/dev/null || cat response.json)
+          echo "$MESSAGE"
+          {
+            echo "### ${RELEASE}"
+            echo "Audience: **${AUDIENCE}**. HTTP ${STATUS}. ${MESSAGE}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$RESPONSE" != "200" ]; then
-            echo "Broadcast failed with status $RESPONSE"
+          if [ "$STATUS" != "200" ]; then
+            echo "::error::Broadcast failed with status $STATUS"
             exit 1
           fi
-
-      - name: Skip (updates.json unchanged)
-        if: steps.check_updates.outputs.changed == 'false'
-        run: echo "updates.json was not modified in this deploy — skipping broadcast."
