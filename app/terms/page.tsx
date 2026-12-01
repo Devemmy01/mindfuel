@@ -1,8 +1,17 @@
 import React from "react";
+import type { Metadata } from "next";
+import { absoluteUrl } from "@/lib/seo";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
 export const dynamic = "force-static";
+
+export const metadata: Metadata = {
+  title: "Terms of Service",
+  description: "The rules for using MindFuel, the personal growth community for daily reflection: be kind, own your content, and help keep the space respectful.",
+  alternates: { canonical: absoluteUrl("/terms") },
+  openGraph: { title: "Terms of Service | MindFuel", description: "The rules for using MindFuel, the personal growth community for daily reflection: be kind, own your content, and help keep the space respectful.", url: absoluteUrl("/terms") },
+};
 
 export default function TermsPage() {
   return (

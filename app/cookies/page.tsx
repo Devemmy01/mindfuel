@@ -1,8 +1,17 @@
 import React from "react";
+import type { Metadata } from "next";
+import { absoluteUrl } from "@/lib/seo";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
 export const dynamic = "force-static";
+
+export const metadata: Metadata = {
+  title: "Cookie Policy",
+  description: "MindFuel uses only essential cookies, set by its sign-in provider to keep you logged in. No tracking or advertising cookies.",
+  alternates: { canonical: absoluteUrl("/cookies") },
+  openGraph: { title: "Cookie Policy | MindFuel", description: "MindFuel uses only essential cookies, set by its sign-in provider to keep you logged in. No tracking or advertising cookies.", url: absoluteUrl("/cookies") },
+};
 
 export default function CookiesPage() {
   return (

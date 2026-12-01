@@ -1,8 +1,19 @@
-export const siteUrl = (
+const configuredSiteUrl = (
   process.env.NEXT_PUBLIC_BASE_URL ||
   process.env.NEXT_PUBLIC_APP_URL ||
-  "https://mind-fuel.app"
+  "https://www.mind-fuel.app"
 ).replace(/\/$/, "");
+
+/**
+ * The address search engines should index. mind-fuel.app permanently
+ * redirects to www.mind-fuel.app, and a canonical URL, sitemap entry or
+ * og:url that redirects is a conflicting signal (Search Console reports it as
+ * "Page with redirect" and drops it), so the bare domain is always upgraded
+ * to www here, even if an environment still configures it. www must stay the
+ * primary domain: users' chat keys, installed apps and push subscriptions are
+ * stored per origin, and that origin is www.
+ */
+export const siteUrl = configuredSiteUrl.replace(/^https?:\/\/mind-fuel\.app$/, "https://www.mind-fuel.app");
 
 export const siteName = "MindFuel";
 export const defaultOgImage = `${siteUrl}/og-image-v2.png`;
