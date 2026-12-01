@@ -58,7 +58,7 @@ jobs:
           AUDIENCE=everyone
 
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            # Inputs are read from the event file, not ${{ }} expressions, so
+            # Inputs are read from the event file, not from expressions, so
             # the test address never appears in this public repository's logs.
             AUDIENCE=$(jq -r '.inputs.audience // "test"' "$GITHUB_EVENT_PATH")
             if [ "$AUDIENCE" = "test" ]; then
