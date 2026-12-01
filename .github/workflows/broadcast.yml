@@ -1,71 +1,142 @@
 name: Broadcast Product Update
 
+# Emails the newest entry in src/config/updates.json to everyone who allows
+# product-update emails.
+#
+# Automatic: runs on every push to dev (production) that changes updates.json.
+# It waits until the live site is serving that release, then sends it. Each
+# version is emailed once; the API records it, so re-runs and later edits to
+# the same entry send nothing.
+#
+# By hand: Actions → Broadcast Product Update → Run workflow. Only people with
+# write access to this repository see that button. Use it to send yourself a
+# test, or to send a release whose automatic run failed.
+#
+# Needs secrets.ADMIN_SECRET (same value as ADMIN_SECRET in Vercel) and
+# vars.APP_URL (https://www.mind-fuel.app).
+
 on:
-  # Fires when Vercel reports a deployment status change
-  deployment_status:
+  push:
+    branches: [dev]
+    paths:
+      - src/config/updates.json
+      - .github/workflows/broadcast.yml
+  workflow_dispatch:
+    inputs:
+      audience:
+        description: "Who gets the email"
+        type: choice
+        options:
+          - test
+          - everyone
+        default: test
+      test_email:
+        description: "Test address, used only when sending a test (kept out of the logs)"
+        type: string
+        required: false
+
+concurrency:
+  group: broadcast
+  cancel-in-progress: false
 
 jobs:
   broadcast:
-    runs-on: ubuntu-latest
-
-    # Only run when:
-    # 1. The deployment succeeded
-    # 2. It's the production environment (not preview/dev)
-    # 3. The updates.json file was changed in this commit
-    if: >
-      github.event.deployment_status.state == 'success' &&
-      github.event.deployment.environment == 'Production'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Check if updates.json was modified
-        id: check_updates
-        run: |
-          git fetch --depth=2
-          if git diff HEAD~1 HEAD --name-only | grep -q 'src/config/updates.json'; then
-            echo "changed=true" >> $GITHUB_OUTPUT
-          else
-            echo "changed=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Wait for deployment to stabilize
-        if: steps.check_updates.outputs.changed == 'true'
-        run: sleep 30
-
-      - name: Trigger Broadcast API
-        if: steps.check_updates.outputs.changed == 'true'
+      - name: Send
         env:
           ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
-          BASE_URL: ${{ secrets.NEXT_PUBLIC_BASE_URL }}
+          BASE_URL: ${{ vars.APP_URL || secrets.NEXT_PUBLIC_BASE_URL }}
         run: |
-          # Strip accidental newlines/spaces from secrets copied into GitHub
-          CLEAN_SECRET=$(echo -n "$ADMIN_SECRET" | tr -d '\n\r ')
-          CLEAN_URL=$(echo -n "$BASE_URL" | tr -d '\n\r ')
-          
-          # Safely construct JSON using jq so it's always valid
-          PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" '{adminSecret: $secret}')
+          set -euo pipefail
+          TEST_EMAIL=""
+          AUDIENCE=everyone
 
-          RESPONSE=$(curl -s -o /tmp/response.json -w "%{http_code}" \
-            --connect-timeout 15 \
-            --max-time 90 \
-            --retry 2 \
-            --retry-delay 2 \
-            --retry-all-errors \
-            -X POST -L "${CLEAN_URL}/api/admin/broadcast" \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD")
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            # Inputs are read from the event file, not from expressions, so
+            # the test address never appears in this public repository's logs.
+            AUDIENCE=$(jq -r '.inputs.audience // "test"' "$GITHUB_EVENT_PATH")
+            if [ "$AUDIENCE" = "test" ]; then
+              TEST_EMAIL=$(jq -r '.inputs.test_email // ""' "$GITHUB_EVENT_PATH" | tr -d '\n\r ')
+              if [ -n "$TEST_EMAIL" ]; then echo "::add-mask::$TEST_EMAIL"; fi
+              if [ -z "$TEST_EMAIL" ]; then
+                echo "::error::Enter a test address, or choose 'everyone' to send the real thing."
+                exit 1
+              fi
+            fi
+          fi
 
-          echo "HTTP Status: $RESPONSE"
-          echo "Response body:"
-          cat /tmp/response.json
-
-          if [ "$RESPONSE" != "200" ]; then
-            echo "Broadcast failed with status $RESPONSE"
+          # Strip accidental newlines/spaces from values copied into GitHub
+          CLEAN_SECRET=$(printf '%s' "$ADMIN_SECRET" | tr -d '\n\r ')
+          CLEAN_URL=$(printf '%s' "$BASE_URL" | tr -d '\n\r ' | sed 's:/*$::')
+          if [ -z "$CLEAN_SECRET" ] || [ -z "$CLEAN_URL" ]; then
+            echo "::error::The ADMIN_SECRET secret or APP_URL variable is empty in this repository's Actions settings."
             exit 1
           fi
 
-      - name: Skip (updates.json unchanged)
-        if: steps.check_updates.outputs.changed == 'false'
-        run: echo "updates.json was not modified in this deploy — skipping broadcast."
+          VERSION=$(jq -r '.[0].version' src/config/updates.json)
+          TITLE=$(jq -r '.[0].title' src/config/updates.json)
+          echo "Release: v$VERSION: $TITLE"
+          echo "Audience: $AUDIENCE"
+          summary() { printf '### v%s: %s\nAudience: **%s**. %s\n' "$VERSION" "$TITLE" "$AUDIENCE" "$1" >> "$GITHUB_STEP_SUMMARY"; }
+
+          # Wait for the deployment of this release to be live (Vercel builds
+          # take a few minutes), so an older deployment never sends.
+          READY=false
+          for attempt in $(seq 1 40); do
+            CODE=$(curl -s -o live.json -w "%{http_code}" --max-time 20 \
+              -H "Authorization: Bearer $CLEAN_SECRET" "$CLEAN_URL/api/admin/broadcast" || echo 000)
+            if [ "$CODE" = "401" ]; then
+              echo "::error::The site rejected ADMIN_SECRET. Make the GitHub secret match ADMIN_SECRET in Vercel (Production), then re-run."
+              summary "Not sent: ADMIN_SECRET does not match Vercel."
+              exit 1
+            fi
+            LIVE=""
+            if [ "$CODE" = "200" ]; then LIVE=$(jq -r '.version // ""' live.json); fi
+            if [ "$LIVE" = "$VERSION" ]; then
+              SENT_AT=$(jq -r '.sentAt // ""' live.json)
+              if [ "$AUDIENCE" = "everyone" ] && [ -n "$SENT_AT" ]; then
+                echo "v$VERSION was already emailed (${SENT_AT:0:10}). Nothing to send."
+                summary "Already sent on ${SENT_AT:0:10}; nothing to do."
+                exit 0
+              fi
+              READY=true
+              break
+            fi
+            echo "Waiting for the live site to serve v$VERSION (HTTP $CODE${LIVE:+, live v$LIVE}), check $attempt/40"
+            sleep 30
+          done
+          if [ "$READY" != "true" ]; then
+            echo "::error::The live site never served v$VERSION within 20 minutes. Check the Vercel deployment, then run this workflow by hand."
+            summary "Not sent: the live site never served this release."
+            exit 1
+          fi
+
+          # Built with jq so the JSON is always valid
+          if [ -n "$TEST_EMAIL" ]; then
+            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" --arg v "$VERSION" --arg email "$TEST_EMAIL" '{adminSecret: $secret, expectVersion: $v, testEmail: $email}')
+          else
+            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" --arg v "$VERSION" '{adminSecret: $secret, expectVersion: $v}')
+          fi
+
+          STATUS=$(curl -s -o response.json -w "%{http_code}" \
+            --connect-timeout 15 \
+            --max-time 90 \
+            -X POST "${CLEAN_URL}/api/admin/broadcast" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" || echo 000)
+
+          echo "HTTP status: $STATUS"
+          MESSAGE=$(jq -r '.message // .error // "No message"' response.json 2>/dev/null || echo "No readable response")
+          echo "$MESSAGE"
+          summary "HTTP $STATUS. $MESSAGE"
+
+          if [ "$STATUS" != "200" ]; then
+            echo "::error::Broadcast failed with status $STATUS: $MESSAGE"
+            exit 1
+          fi

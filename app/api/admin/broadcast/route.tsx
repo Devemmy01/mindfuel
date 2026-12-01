@@ -3,6 +3,7 @@ import { emailAllowed } from "@/lib/notify";
 import { unsubscribeFor } from "@/lib/unsubscribe";
 import { connectToDB } from "@/utils/database";
 import User from "@/models/user";
+import ReleaseBroadcast from "@/models/releaseBroadcast";
 import { Resend } from "resend";
 import UpdateEmail from "@/emails/UpdateEmail";
 import React from "react";
@@ -39,17 +40,49 @@ function safeIdempotencyPart(value: string) {
 
 export const maxDuration = 60;
 
+function adminAuthorized(secret: unknown) {
+  return Boolean(process.env.ADMIN_SECRET) && secret === process.env.ADMIN_SECRET;
+}
+
+/**
+ * The release this deployment would send, and whether it already went out.
+ * The broadcast workflow polls this until the deployment for its commit is
+ * live, so it never emails from an older deployment.
+ */
+export async function GET(req: NextRequest) {
+  const secret = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  if (!adminAuthorized(secret)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const version = updates[0]?.version ?? null;
+  await connectToDB();
+  const record = version
+    ? await ReleaseBroadcast.findOne({ version }).select("sentAt sent").lean<{ sentAt?: Date; sent?: number }>()
+    : null;
+  return NextResponse.json({ version, sentAt: record?.sentAt ?? null, sent: record?.sent ?? 0 });
+}
+
 export async function POST(req: NextRequest) {
   try {
     await connectToDB();
 
     const body = await req.json();
-    const { testEmail, adminSecret } = body;
+    const { testEmail, adminSecret, expectVersion } = body;
     let { updateTitle, updateDetails, updateVersion } = body;
 
     // 1. Security check
-    if (adminSecret !== process.env.ADMIN_SECRET) {
+    if (!adminAuthorized(adminSecret)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    // The workflow names the release it expects; an older deployment that is
+    // still live must not send its own (older) release instead.
+    if (expectVersion && updates[0]?.version !== expectVersion) {
+      return NextResponse.json(
+        { error: `This deployment has v${updates[0]?.version ?? "none"}, not v${expectVersion} yet` },
+        { status: 409 },
+      );
     }
 
     // 2. Automatic Mode: Pull from updates.json if empty
@@ -61,6 +94,24 @@ export async function POST(req: NextRequest) {
       updateTitle = latestUpdate.title;
       updateDetails = latestUpdate.details;
       updateVersion = latestUpdate.version;
+    }
+
+    // Each release goes to everyone once. Tests can be sent any number of times.
+    const releaseKey = String(updateVersion || updateTitle);
+    if (!testEmail) {
+      const already = await ReleaseBroadcast.findOne({ version: releaseKey })
+        .select("sentAt sent")
+        .lean<{ sentAt?: Date; sent?: number }>();
+      if (already) {
+        return NextResponse.json({
+          message: `v${releaseKey} was already emailed to ${already.sent ?? 0} people on ${already.sentAt?.toISOString().slice(0, 10) ?? "an earlier run"}; nothing sent.`,
+          mode: "production",
+          skipped: true,
+          successCount: 0,
+          failCount: 0,
+          updateSent: updateTitle,
+        });
+      }
     }
 
     // 3. Determine target users
@@ -162,6 +213,38 @@ export async function POST(req: NextRequest) {
       if (batchIndex < recipientChunks.length - 1) {
         await sleep(RETRY_DELAY_MS);
       }
+    }
+
+    // Record the release once anyone received it. If every batch failed it is
+    // left unrecorded so the next run tries again (batches that did go out
+    // are protected by their idempotency keys for 24 hours).
+    if (!testEmail && successCount > 0) {
+      await ReleaseBroadcast.updateOne(
+        { version: releaseKey },
+        {
+          $setOnInsert: {
+            version: releaseKey,
+            title: updateTitle,
+            recipients: targetUsers.length,
+            sent: successCount,
+            failed: failCount,
+            sentAt: new Date(),
+          },
+        },
+        { upsert: true },
+      );
+    }
+
+    if (successCount === 0) {
+      return NextResponse.json(
+        {
+          error: `No emails were accepted (0/${targetUsers.length}). Check RESEND_API_KEY and that mind-fuel.app is verified in Resend.`,
+          mode: testEmail ? "test" : "production",
+          successCount,
+          failCount,
+        },
+        { status: 502 },
+      );
     }
 
     return NextResponse.json({

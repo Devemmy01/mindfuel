@@ -67,6 +67,13 @@ describe("reminderDue", () => {
     expect(reminderDue({ ...user, lastReminderSentOn: "2026-11-02" }, at("2026-11-02T19:10:00Z"))).toBe(false);
   });
 
+  it("catches up later the same day when the hourly run was missed", () => {
+    expect(reminderDue(user, at("2026-11-02T21:40:00Z"))).toBe(true); // 22:40 in Lagos
+    expect(reminderDue({ ...user, lastReminderSentOn: "2026-11-02" }, at("2026-11-02T21:40:00Z"))).toBe(false);
+    // Past midnight it is a new day, and too early for that day's reminder.
+    expect(reminderDue(user, at("2026-11-03T00:10:00Z"))).toBe(false); // 01:10 in Lagos
+  });
+
   it("skips people who already reflected today, and weekends when asked", () => {
     expect(reminderDue({ ...user, lastReflectionDate: "2026-11-02T08:00:00Z" }, at("2026-11-02T19:10:00Z"))).toBe(false);
     const weekend = { notificationSettings: { ...user.notificationSettings, skipWeekends: true } };

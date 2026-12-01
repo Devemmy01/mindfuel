@@ -14,9 +14,10 @@ import { pickItem, poolFor, streakLine, subjectFor, themeFor, type FuelItem } fr
 import Post from "@/models/post";
 import { PUBLIC_POSTS } from "@/lib/post-visibility";
 import React from "react";
+import { createHash } from "crypto";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
   if (!isCronAuthorized(req)) {
@@ -72,7 +73,10 @@ export async function GET(req: NextRequest) {
         { lastDailyTipEmailAt: null },
         { lastDailyTipEmailAt: { $exists: false } },
       ],
-    }).select("name email preferences notificationSettings pushSubscriptions dailyTipHistory lastDailyTipEmailAt streakDays lastReflectionDate");
+    })
+      // Whoever has waited longest goes first (never-sent sorts first).
+      .sort({ lastDailyTipEmailAt: 1 })
+      .select("name email preferences notificationSettings pushSubscriptions dailyTipHistory lastDailyTipEmailAt streakDays lastReflectionDate");
 
     if (users.length === 0) {
       return NextResponse.json(
@@ -83,131 +87,157 @@ export async function GET(req: NextRequest) {
 
     const results = {
       emailsSent: 0,
+      emailsFailed: 0,
       pushSent: 0,
       errors: [] as string[],
     };
 
     const MAX_RETRIES = 3;
-    const SEND_DELAY_MS = 500;
-
+    const RETRY_DELAY_MS = 750;
+    const BATCH_SIZE = 100;
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Stop starting new work with time to spare, so what was sent is recorded.
+    const startedAt = Date.now();
+    const outOfTime = () => Date.now() - startedAt > 45_000;
 
-    const sendDailyTipEmail = async (
-      userId: string,
-      userEmail: string,
-      userName: string,
-      item: FuelItem,
-      personalLine: string | null,
-    ) => {
-      const unsubscribe = unsubscribeFor(userId, "product");
-      for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        try {
-          const response = (await resend.emails.send({
-            from: "MindFuel <daily@mind-fuel.app>",
-            to: userEmail,
-            // A different subject every day: identical ones get threaded and read as repeats.
-            subject: subjectFor(theme, item),
-            headers: unsubscribe.headers,
-            react: (
-              <DailyTipEmail
-                name={userName || "Friend"}
-                themeLabel={theme.label}
-                kicker={theme.kicker}
-                title={item.title}
-                body={item.body}
-                extra={item.extra}
-                wordStyle={theme.key === "word"}
-                promptQuestion={prompt.question}
-                ctaLabel={theme.cta}
-                writeUrl={writeUrl}
-                streakLine={personalLine}
-                communityLine={communityLine}
-                downloadUrl={theme.key === "mindset" ? `${process.env.NEXT_PUBLIC_BASE_URL || "https://mind-fuel.app"}/tip/download?text=${encodeURIComponent(item.body)}` : undefined}
-                unsubscribeUrl={unsubscribe.url}
-              />
-            ) as React.ReactElement,
-          })) as unknown;
-
-          // Resend's response typing can be ambiguous; guard access safely.
-          const respObj = response && typeof response === "object" ? (response as Record<string, unknown>) : {};
-          const maybeError = respObj && Object.prototype.hasOwnProperty.call(respObj, "error") ? respObj.error : undefined;
-
-          if (maybeError) {
-            throw new Error(
-              typeof maybeError === "string" ? maybeError : JSON.stringify(maybeError),
-            );
-          }
-
-          return true;
-        } catch (error: unknown) {
-          const message = error instanceof Error ? error.message : "Unknown error";
-
-          if (attempt < MAX_RETRIES) {
-            await sleep(SEND_DELAY_MS * attempt);
-            continue;
-          }
-
-          results.errors.push(`Email error for ${userEmail}: ${message}`);
-          return false;
-        }
-      }
-
-      return false;
+    // 3. Pick everyone's item first, then send in batches of 100. Sending one
+    // email at a time could not finish inside the function's time limit, so
+    // the same few dozen people got it every day and the rest never did.
+    type Planned = {
+      user: (typeof users)[number];
+      item: FuelItem;
+      exhausted: boolean;
+      personalLine: string | null;
     };
-
-    // 3. Process Notifications
-    for (const user of users) {
+    const planned: Planned[] = users.map((user) => {
       // History holds item ids (older entries are plain tip texts, which map to "tip:<text>").
       const history = new Set<string>((user.dailyTipHistory || []).map((entry: unknown) => {
         const value = String(entry);
         return /^(tip:|try|word|thanks|fg|slow|reset)/.test(value) ? value : `tip:${value}`;
       }));
       const { item, exhausted } = pickItem(pool, history, `${user.email}:${dateKey}`);
-      const personalLine = streakLine(user.streakDays, user.lastReflectionDate);
+      return { user, item, exhausted, personalLine: streakLine(user.streakDays, user.lastReflectionDate) };
+    });
 
-      // EMAIL (the "Product updates and tips" category)
-      try {
-        const sent = emailAllowed(user, "product")
-          ? await sendDailyTipEmail(String(user._id), user.email, (user.name || "Friend").split(" ")[0], item, personalLine)
-          : false;
-        if (sent) {
-          results.emailsSent++;
-          await User.updateOne(
-            { _id: user._id },
-            exhausted
-              ? {
-                  // Restart only this theme's pool; keep what was seen in the others.
-                  $set: { lastDailyTipEmailAt: new Date() },
-                  $pull: { dailyTipHistory: { $in: pool.map((entry) => entry.id) } },
-                }
-              : {
-                  $set: { lastDailyTipEmailAt: new Date() },
-                  $push: { dailyTipHistory: { $each: [item.id], $slice: -1000 } },
-                },
+    const emailFor = ({ user, item, personalLine }: Planned) => {
+      const unsubscribe = unsubscribeFor(String(user._id), "product");
+      return {
+        from: "MindFuel <daily@mind-fuel.app>",
+        to: String(user.email),
+        // A different subject every day: identical ones get threaded and read as repeats.
+        subject: subjectFor(theme, item),
+        headers: unsubscribe.headers,
+        react: (
+          <DailyTipEmail
+            name={(user.name || "Friend").split(" ")[0] || "Friend"}
+            themeLabel={theme.label}
+            kicker={theme.kicker}
+            title={item.title}
+            body={item.body}
+            extra={item.extra}
+            wordStyle={theme.key === "word"}
+            promptQuestion={prompt.question}
+            ctaLabel={theme.cta}
+            writeUrl={writeUrl}
+            streakLine={personalLine}
+            communityLine={communityLine}
+            downloadUrl={theme.key === "mindset" ? `${process.env.NEXT_PUBLIC_BASE_URL || "https://mind-fuel.app"}/tip/download?text=${encodeURIComponent(item.body)}` : undefined}
+            unsubscribeUrl={unsubscribe.url}
+          />
+        ) as React.ReactElement,
+      };
+    };
+
+    // EMAIL (the "Product updates and tips" category)
+    const emailable = planned.filter(({ user }) => emailAllowed(user, "product"));
+    for (let start = 0; start < emailable.length; start += BATCH_SIZE) {
+      if (outOfTime()) {
+        results.errors.push(`Stopped early: ${emailable.length - start} emails left for the next run.`);
+        break;
+      }
+      const batch = emailable.slice(start, start + BATCH_SIZE);
+      // The same people on the same day get the same key, so a retried run
+      // replays Resend's original answer instead of sending twice.
+      const batchId = createHash("sha256").update(batch.map(({ user }) => String(user._id)).join(",")).digest("hex").slice(0, 32);
+
+      let rejected: Set<number> | null = null;
+      for (let attempt = 1; attempt <= MAX_RETRIES && !rejected; attempt++) {
+        try {
+          const response = await resend.batch.send(batch.map(emailFor), {
+            batchValidation: "permissive",
+            idempotencyKey: `daily-tip-${dateKey}-${batchId}`,
+          });
+          if (response.error) throw new Error(response.error.message);
+          rejected = new Set(
+            (response.data?.errors || []).map((error) => {
+              results.errors.push(`Email error for ${batch[error.index]?.user.email ?? `recipient ${error.index}`}: ${error.message}`);
+              return error.index;
+            }),
           );
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : "Unknown error";
+          if (attempt === MAX_RETRIES) results.errors.push(`Batch of ${batch.length} failed: ${message}`);
+          else await sleep(RETRY_DELAY_MS * attempt);
         }
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : "Unknown error";
-        results.errors.push(`Email error for ${user.email}: ${message}`);
       }
 
-      await sleep(SEND_DELAY_MS);
-
-      // WEB PUSH
-      if (user.pushSubscriptions?.length > 0) {
-        const delivery = await sendCategoryPush({
-          userId: user._id,
-          category: "product",
-          payload: {
-            title: theme.label,
-            body: theme.key === "word" ? `${item.title}: ${item.body}` : item.title,
-            tag: "daily-fuel",
-            url: absoluteComposeUrl(getTodayPrompt(), "push-tip"),
-          },
-        });
-        results.pushSent += delivery.sent;
+      if (!rejected) {
+        results.emailsFailed += batch.length;
+        continue;
       }
+      const delivered = batch.filter((_, index) => !rejected!.has(index));
+      results.emailsSent += delivered.length;
+      results.emailsFailed += rejected.size;
+      if (delivered.length > 0) {
+        const sentAt = new Date();
+        await User.bulkWrite(
+          delivered.map(({ user, item, exhausted }) => ({
+            updateOne: {
+              filter: { _id: user._id },
+              update: exhausted
+                ? {
+                    // Restart only this theme's pool; keep what was seen in the others.
+                    $set: { lastDailyTipEmailAt: sentAt },
+                    $pull: { dailyTipHistory: { $in: pool.map((entry) => entry.id) } },
+                  }
+                : {
+                    $set: { lastDailyTipEmailAt: sentAt },
+                    $push: { dailyTipHistory: { $each: [item.id], $slice: -1000 } },
+                  },
+            },
+          })),
+        );
+      }
+      // Resend permits two requests per second.
+      if (start + BATCH_SIZE < emailable.length) await sleep(RETRY_DELAY_MS);
     }
+
+    // WEB PUSH, a few people at a time.
+    const pushable = planned.filter(({ user }) => user.pushSubscriptions?.length > 0);
+    for (let start = 0; start < pushable.length && !outOfTime(); start += 10) {
+      const deliveries = await Promise.all(
+        pushable.slice(start, start + 10).map(({ user, item }) =>
+          sendCategoryPush({
+            userId: user._id,
+            category: "product",
+            payload: {
+              title: theme.label,
+              body: theme.key === "word" ? `${item.title}: ${item.body}` : item.title,
+              tag: "daily-fuel",
+              url: absoluteComposeUrl(getTodayPrompt(), "push-tip"),
+            },
+          }).catch((error: unknown) => {
+            results.errors.push(`Push error: ${error instanceof Error ? error.message : "Unknown error"}`);
+            return { sent: 0 };
+          }),
+        ),
+      );
+      results.pushSent += deliveries.reduce((sum, delivery) => sum + delivery.sent, 0);
+    }
+
+    // Shows up in Vercel's logs, so a bad key or unverified domain is visible.
+    console.log(`Daily tip: emailed ${results.emailsSent}/${emailable.length}, ${results.pushSent} pushes`);
+    if (results.errors.length > 0) console.error("Daily tip problems:", results.errors.slice(0, 10));
 
     return NextResponse.json(
       {
