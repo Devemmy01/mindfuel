@@ -394,7 +394,7 @@ export default function LandingPage() {
       <footer className="relative z-10 border-t border-white/[0.06] px-5 py-9 sm:px-8">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-5 text-center sm:flex-row sm:text-left">
           <div><Image src="/logoDarkbg.png" alt="MindFuel" width={118} height={36} className="h-8 w-auto object-contain" /><p className="mt-1 text-[11px] text-white/60">A place to become more yourself.</p></div>
-          <div className="flex flex-wrap justify-center gap-5 text-xs font-semibold text-white/60"><Link href="/guides" className="hover:text-white">Guides</Link><Link href="/privacy" className="hover:text-white">Privacy</Link><Link href="/terms" className="hover:text-white">Terms</Link><Link href="/cookies" className="hover:text-white">Cookies</Link><a href="https://lumynhq.studio" target="_blank" rel="noreferrer" className="hover:text-white">Made by Lumyn</a></div>
+          <div className="flex flex-wrap justify-center gap-5 text-xs font-semibold text-white/60"><Link href="/guides" className="hover:text-white">Guides</Link><Link href="/privacy" className="hover:text-white">Privacy</Link><Link href="/terms" className="hover:text-white">Terms</Link><Link href="/cookies" className="hover:text-white">Cookies</Link><a href="https://hephan.com" target="_blank" rel="noreferrer" className="hover:text-white">Made by Hephan Studio</a></div>
         </div>
       </footer>
     </div>
