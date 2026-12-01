@@ -27,7 +27,9 @@ describe("following digest", () => {
     const lagos = { notificationSettings: { timezone: "Africa/Lagos" } }; // UTC+1
     const eightLagos = new Date(`2026-11-10T0${DIGEST_HOUR - 1}:30:00Z`);
     expect(digestDue(lagos, eightLagos)).toBe(true);
-    expect(digestDue(lagos, new Date("2026-11-10T08:30:00Z"))).toBe(false);
+    // Before 8am it waits; after, a missed run catches up the same day.
+    expect(digestDue(lagos, new Date("2026-11-10T06:30:00Z"))).toBe(false);
+    expect(digestDue(lagos, new Date("2026-11-10T13:30:00Z"))).toBe(true);
     expect(digestDue({ ...lagos, lastDigestSentOn: "2026-11-10" }, eightLagos)).toBe(false);
     expect(digestDue({ notificationSettings: { timezone: "Africa/Lagos", email: { following: false } } }, eightLagos)).toBe(false);
     // The legacy "no emails" switch turns it off too.

@@ -162,7 +162,12 @@ export function canNotify(
   return { ok: true };
 }
 
-/** Whether the daily reminder is due for this user at `now` (hourly cron). */
+/**
+ * Whether the daily reminder is due for this user at `now` (hourly cron).
+ * Due from the chosen local hour until the end of their day, so a skipped or
+ * late cron run sends it late rather than not at all. Quiet hours still apply
+ * when it is sent.
+ */
 export function reminderDue(
   user: StoredUser & { lastReflectionDate?: Date | string | null; lastReminderSentOn?: string | null },
   now = new Date(),
@@ -170,7 +175,7 @@ export function reminderDue(
   const settings = resolveSettings(user);
   if (!settings.push.daily) return false;
   const local = localParts(now, settings.timezone);
-  if (local.hour !== settings.reminderHour) return false;
+  if (local.hour < settings.reminderHour) return false;
   if (settings.skipWeekends && (local.weekday === "Sat" || local.weekday === "Sun")) return false;
   if (user.lastReminderSentOn === local.date) return false;
   // Already reflected today (in their timezone): no reminder needed.
@@ -180,10 +185,13 @@ export function reminderDue(
   return true;
 }
 
-/** Whether the "from people you follow" digest is due for this user at `now` (hourly cron). */
+/**
+ * Whether the "from people you follow" digest is due for this user at `now`
+ * (hourly cron): from 8am local, once per local day, so a missed run catches up.
+ */
 export function digestDue(user: StoredUser & { lastDigestSentOn?: string | null }, now = new Date()) {
   const settings = resolveSettings(user);
   if (!settings.email.following) return false;
   const local = localParts(now, settings.timezone);
-  return local.hour === DIGEST_HOUR && user.lastDigestSentOn !== local.date;
+  return local.hour >= DIGEST_HOUR && user.lastDigestSentOn !== local.date;
 }

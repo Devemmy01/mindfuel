@@ -1,7 +1,8 @@
 name: Hourly reflection reminders
 
 # Sends each member's daily reminder at the local hour they chose, and the
-# 8am "from people you follow" digest email.
+# 8am "from people you follow" digest email. GitHub often skips or delays
+# scheduled runs, so both catch up later the same day if their hour was missed.
 # Runs on GitHub Actions so it works on any Vercel plan (Vercel Hobby
 # crons are limited to once a day).
 #
@@ -25,8 +26,9 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
         run: |
           if [ -z "$CRON_SECRET" ] || [ -z "$APP_URL" ]; then
-            echo "CRON_SECRET secret or APP_URL variable is not configured; skipping."
-            exit 0
+            # Fail so it shows up red; skipping quietly hid a missing secret for weeks.
+            echo "::error::The CRON_SECRET secret or APP_URL variable is empty in this repository's Actions settings."
+            exit 1
           fi
           curl --fail-with-body --silent --show-error --max-time 60 \
             -H "Authorization: Bearer $CRON_SECRET" \
@@ -37,8 +39,9 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
         run: |
           if [ -z "$CRON_SECRET" ] || [ -z "$APP_URL" ]; then
-            echo "CRON_SECRET secret or APP_URL variable is not configured; skipping."
-            exit 0
+            # Fail so it shows up red; skipping quietly hid a missing secret for weeks.
+            echo "::error::The CRON_SECRET secret or APP_URL variable is empty in this repository's Actions settings."
+            exit 1
           fi
           curl --fail-with-body --silent --show-error --max-time 90 \
             -H "Authorization: Bearer $CRON_SECRET" \

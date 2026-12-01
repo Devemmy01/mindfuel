@@ -3,19 +3,24 @@ name: Broadcast Product Update
 # Emails the newest entry in src/config/updates.json to everyone who allows
 # product-update emails.
 #
-# Send it by hand: Actions → Broadcast Product Update → Run workflow. Only
-# people with write access to this repository see that button. Send a test to
-# yourself first, then run it again with "everyone".
+# Automatic: runs on every push to dev (production) that changes updates.json.
+# It waits until the live site is serving that release, then sends it. Each
+# version is emailed once; the API records it, so re-runs and later edits to
+# the same entry send nothing.
 #
-# It also runs on its own when a production deployment succeeds and that
-# commit changed updates.json, but only if the Vercel project creates GitHub
-# Deployments (the current one does not).
+# By hand: Actions → Broadcast Product Update → Run workflow. Only people with
+# write access to this repository see that button. Use it to send yourself a
+# test, or to send a release whose automatic run failed.
 #
-# Re-running for the same version within 24 hours is safe: the broadcast API
-# sends each batch with an idempotency key, so nobody gets it twice.
+# Needs secrets.ADMIN_SECRET (same value as ADMIN_SECRET in Vercel) and
+# vars.APP_URL (https://www.mind-fuel.app).
 
 on:
-  deployment_status:
+  push:
+    branches: [dev]
+    paths:
+      - src/config/updates.json
+      - .github/workflows/broadcast.yml
   workflow_dispatch:
     inputs:
       audience:
@@ -37,18 +42,11 @@ concurrency:
 jobs:
   broadcast:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.deployment_status.state == 'success' &&
-       github.event.deployment.environment == 'Production')
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
 
       - name: Send
         env:
@@ -57,6 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           TEST_EMAIL=""
+          AUDIENCE=everyone
 
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             # Inputs are read from the event file, not ${{ }} expressions, so
@@ -70,50 +69,74 @@ jobs:
                 exit 1
               fi
             fi
-          else
-            if ! git diff HEAD~1 HEAD --name-only | grep -q 'src/config/updates.json'; then
-              echo "updates.json was not modified in this deploy, so nothing to send."
-              exit 0
-            fi
-            AUDIENCE=everyone
-            # Give the new deployment a moment to take traffic.
-            sleep 30
           fi
-
-          RELEASE=$(jq -r '.[0] | "v\(.version): \(.title)"' src/config/updates.json)
-          echo "Release: $RELEASE"
-          echo "Audience: $AUDIENCE"
 
           # Strip accidental newlines/spaces from values copied into GitHub
           CLEAN_SECRET=$(printf '%s' "$ADMIN_SECRET" | tr -d '\n\r ')
           CLEAN_URL=$(printf '%s' "$BASE_URL" | tr -d '\n\r ' | sed 's:/*$::')
+          if [ -z "$CLEAN_SECRET" ] || [ -z "$CLEAN_URL" ]; then
+            echo "::error::The ADMIN_SECRET secret or APP_URL variable is empty in this repository's Actions settings."
+            exit 1
+          fi
+
+          VERSION=$(jq -r '.[0].version' src/config/updates.json)
+          TITLE=$(jq -r '.[0].title' src/config/updates.json)
+          echo "Release: v$VERSION: $TITLE"
+          echo "Audience: $AUDIENCE"
+          summary() { printf '### v%s: %s\nAudience: **%s**. %s\n' "$VERSION" "$TITLE" "$AUDIENCE" "$1" >> "$GITHUB_STEP_SUMMARY"; }
+
+          # Wait for the deployment of this release to be live (Vercel builds
+          # take a few minutes), so an older deployment never sends.
+          READY=false
+          for attempt in $(seq 1 40); do
+            CODE=$(curl -s -o live.json -w "%{http_code}" --max-time 20 \
+              -H "Authorization: Bearer $CLEAN_SECRET" "$CLEAN_URL/api/admin/broadcast" || echo 000)
+            if [ "$CODE" = "401" ]; then
+              echo "::error::The site rejected ADMIN_SECRET. Make the GitHub secret match ADMIN_SECRET in Vercel (Production), then re-run."
+              summary "Not sent: ADMIN_SECRET does not match Vercel."
+              exit 1
+            fi
+            LIVE=""
+            if [ "$CODE" = "200" ]; then LIVE=$(jq -r '.version // ""' live.json); fi
+            if [ "$LIVE" = "$VERSION" ]; then
+              SENT_AT=$(jq -r '.sentAt // ""' live.json)
+              if [ "$AUDIENCE" = "everyone" ] && [ -n "$SENT_AT" ]; then
+                echo "v$VERSION was already emailed (${SENT_AT:0:10}). Nothing to send."
+                summary "Already sent on ${SENT_AT:0:10}; nothing to do."
+                exit 0
+              fi
+              READY=true
+              break
+            fi
+            echo "Waiting for the live site to serve v$VERSION (HTTP $CODE${LIVE:+, live v$LIVE}), check $attempt/40"
+            sleep 30
+          done
+          if [ "$READY" != "true" ]; then
+            echo "::error::The live site never served v$VERSION within 20 minutes. Check the Vercel deployment, then run this workflow by hand."
+            summary "Not sent: the live site never served this release."
+            exit 1
+          fi
 
           # Built with jq so the JSON is always valid
           if [ -n "$TEST_EMAIL" ]; then
-            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" --arg email "$TEST_EMAIL" '{adminSecret: $secret, testEmail: $email}')
+            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" --arg v "$VERSION" --arg email "$TEST_EMAIL" '{adminSecret: $secret, expectVersion: $v, testEmail: $email}')
           else
-            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" '{adminSecret: $secret}')
+            PAYLOAD=$(jq -n --arg secret "$CLEAN_SECRET" --arg v "$VERSION" '{adminSecret: $secret, expectVersion: $v}')
           fi
 
           STATUS=$(curl -s -o response.json -w "%{http_code}" \
             --connect-timeout 15 \
             --max-time 90 \
-            --retry 2 \
-            --retry-delay 2 \
-            --retry-all-errors \
-            -X POST -L "${CLEAN_URL}/api/admin/broadcast" \
+            -X POST "${CLEAN_URL}/api/admin/broadcast" \
             -H "Content-Type: application/json" \
-            -d "$PAYLOAD")
+            -d "$PAYLOAD" || echo 000)
 
           echo "HTTP status: $STATUS"
-          MESSAGE=$(jq -r '.message // .error // "No message"' response.json 2>/dev/null || cat response.json)
+          MESSAGE=$(jq -r '.message // .error // "No message"' response.json 2>/dev/null || echo "No readable response")
           echo "$MESSAGE"
-          {
-            echo "### ${RELEASE}"
-            echo "Audience: **${AUDIENCE}**. HTTP ${STATUS}. ${MESSAGE}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          summary "HTTP $STATUS. $MESSAGE"
 
           if [ "$STATUS" != "200" ]; then
-            echo "::error::Broadcast failed with status $STATUS"
+            echo "::error::Broadcast failed with status $STATUS: $MESSAGE"
             exit 1
           fi
