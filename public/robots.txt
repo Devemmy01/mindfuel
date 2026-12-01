@@ -14,5 +14,5 @@ Disallow: /dev/
 Disallow: /profile$
 Disallow: /search?
 
-Sitemap: https://mind-fuel.app/sitemap.xml
-Host: https://mind-fuel.app
+Sitemap: https://www.mind-fuel.app/sitemap.xml
+Host: https://www.mind-fuel.app

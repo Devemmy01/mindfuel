@@ -1,8 +1,17 @@
 import React from "react";
+import type { Metadata } from "next";
+import { absoluteUrl } from "@/lib/seo";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
 export const dynamic = "force-static";
+
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  description: "MindFuel collects only what it needs to run your account, never sells your personal information, and doesn't track you across other sites.",
+  alternates: { canonical: absoluteUrl("/privacy") },
+  openGraph: { title: "Privacy Policy | MindFuel", description: "MindFuel collects only what it needs to run your account, never sells your personal information, and doesn't track you across other sites.", url: absoluteUrl("/privacy") },
+};
 
 export default function PrivacyPage() {
   return (

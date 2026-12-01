@@ -63,7 +63,6 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     locale: "en_US",
-    url: siteUrl,
     siteName,
     title: "MindFuel — Grow Together Through Reflection",
     description: siteDescription,
@@ -82,9 +81,6 @@ export const metadata: Metadata = {
     description: siteDescription,
     creator: "@mindfuelapp",
     images: [defaultOgImage],
-  },
-  alternates: {
-    canonical: siteUrl,
   },
   category: "social",
   verification: process.env.GOOGLE_SITE_VERIFICATION
